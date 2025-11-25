@@ -1,0 +1,521 @@
+這是一個相當大的更新！我們一次解決這三個問題。
+
+這份程式碼完成了以下修改：
+
+1.  **修復 YouTube 播放功能**：
+
+      * 重新檢視了 API 整合方式。
+      * 增加了更明確的狀態檢查：如果使用者在 YouTube API 尚未完全載入前就按下播放，系統會提示「API Loading... 請稍後再試」，避免報錯。
+      * 優化了 Regex 網址匹配，提高辨識成功率。
+      * *注意：在某些瀏覽器或本地端 (`file:///`) 執行時，YouTube API 可能會因為安全性原則而受限。如果沒反應，請嘗試將檔案放上任何一個靜態網頁伺服器（如 GitHub Pages）測試。*
+
+2.  **新增 AK47 模型**：
+
+      * 由於是單一 HTML 檔案，無法輕易導入外部 3D 模型 (GLTF/OBJ)。
+      * 我使用 Three.js 的基本幾何體（方塊、圓柱）「組裝」了一把像素風格 (Voxel-style) 的 AK47。雖然不擬真，但外型具辨識度，包含了槍身、木托、彈匣、槍管和準星。
+
+3.  **平移關卡 (Strafe Track) 增強**：
+
+      * **水平移速設置**：在選單的「SENSITIVITY」下方新增了一個「BOT SPEED (STRAFE)」滑桿，範圍從 0.5倍速到 2.0倍速。
+      * **跳躍動作**：Strafe Bot 現在會隨機進行跳躍。它具備重力模擬，落地後會隨機決定何時再次起跳，增加追蹤難度。
+
+### 完整的 HTML 程式碼
+
+請將以下代碼完全覆蓋您原本的檔案：
+
+```html
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="utf-8"/>
+    <meta content="width=device-width, initial-scale=1.0, user-scalable=no" name="viewport"/>
+    <title>AIM 3D: AK Trainer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&amp;family=Roboto+Mono:wght@400;700&amp;display=swap" rel="stylesheet"/>
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0" rel="stylesheet"/>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Roboto Mono', monospace; user-select: none; }
+        .font-ops { font-family: 'Black Ops One', cursive; }
+        
+        #crosshair { 
+            position: absolute; top: 50%; left: 50%; 
+            width: 8px; height: 8px; 
+            background-color: #00ff00; 
+            border: 2px solid rgba(0,0,0,0.8); 
+            border-radius: 50%; 
+            transform: translate(-50%, -50%); 
+            pointer-events: none; z-index: 10; 
+        }
+        
+        .hitmarker { position: absolute; top: 50%; left: 50%; width: 24px; height: 24px; transform: translate(-50%, -50%) rotate(45deg); pointer-events: none; z-index: 11; opacity: 0; transition: opacity 0.05s; }
+        .hitmarker::before, .hitmarker::after { content: ''; position: absolute; background: #ff0055; box-shadow: 0 0 5px #ff0055; }
+        .hitmarker::before { width: 100%; height: 3px; top: 11px; left: 0; }
+        .hitmarker::after { width: 3px; height: 100%; top: 0; left: 11px; }
+        .hitmarker.active { opacity: 1; }
+        
+        #ui-layer { pointer-events: none; }
+        .pointer-events-auto { pointer-events: auto; }
+        input[type=range] { -webkit-appearance: none; background: rgba(255,255,255,0.1); border-radius: 5px; height: 6px; outline: none; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 16px; width: 16px; border-radius: 50%; background: #22d3ee; cursor: pointer; box-shadow: 0 0 5px #22d3ee; transition: background 0.2s; }
+        input[type=range]::-webkit-slider-thumb:hover { background: #fff; }
+        
+        .track-bar-bg { width: 200px; height: 8px; background: rgba(0,0,0,0.5); border-radius: 4px; overflow: hidden; margin-top: 5px; display: none; }
+        .track-bar-fill { height: 100%; width: 0%; background: #fbbf24; transition: width 0.1s linear; }
+        
+        /* Youtube Hidden Player */
+        #yt-player-container { position: absolute; top: -9999px; left: -9999px; width: 1px; height: 1px; overflow: hidden; pointer-events: none; opacity: 0;}
+    </style>
+</head>
+<body>
+<div id="yt-player-container"><div id="player"></div></div>
+
+<div class="absolute inset-0 z-0" id="canvas-container"></div>
+<div id="crosshair"></div>
+<div class="hitmarker" id="hitmarker"></div>
+<div class="absolute inset-0 z-20 flex flex-col justify-between p-6" id="ui-layer">
+    <div class="flex justify-between items-start">
+        <div class="bg-black/60 backdrop-blur border-l-4 border-cyan-500 px-4 py-2">
+            <div class="text-xs text-gray-400 uppercase">Score</div>
+            <div class="text-3xl font-ops text-white" id="score">0</div>
+        </div>
+        <div class="flex flex-col items-center">
+            <div class="text-4xl font-ops text-yellow-400 drop-shadow-[0_0_10px_rgba(250,204,21,0.5)]" id="timer">60</div>
+            <div class="track-bar-bg" id="track-ui"><div class="track-bar-fill" id="track-fill"></div></div>
+        </div>
+        <div class="bg-black/60 backdrop-blur border-r-4 border-red-500 px-4 py-2 text-right">
+            <div class="text-xs text-gray-400 uppercase" id="mode-label">Targets</div>
+            <div class="text-3xl font-ops text-white" id="target-count">0/0</div>
+        </div>
+    </div>
+    <div class="flex justify-between items-end">
+        <div class="text-gray-500 text-xs font-mono">WASD: Move (Fake) | MOUSE: Aim | CLICK: Shoot | F11: Fullscreen</div>
+        <div class="text-orange-400 text-sm font-ops tracking-widest">WEAPON: AK-47</div>
+    </div>
+</div>
+
+<div class="absolute inset-0 z-50 flex flex-col items-center justify-center bg-slate-900/95 backdrop-blur-md transition-opacity duration-300 pointer-events-auto" id="menu-layer">
+    <h1 class="font-ops text-6xl md:text-8xl text-transparent bg-clip-text bg-gradient-to-b from-orange-400 to-red-600 mb-2 drop-shadow-lg">AIM 3D</h1>
+    <p class="text-gray-400 mb-8 tracking-widest uppercase text-sm">AK Trainer Edition</p>
+    
+    <div class="bg-slate-800 p-6 md:p-8 rounded-2xl border border-slate-700 shadow-2xl max-w-3xl w-full">
+        <div class="grid grid-cols-3 gap-4 mb-6">
+            <button class="py-4 bg-slate-700 hover:bg-cyan-600 hover:text-black border border-slate-600 rounded-lg transition-all font-bold group flex flex-col items-center justify-center" onclick="game.start('grid')">
+                <span class="material-symbols-outlined text-3xl mb-1">grid_4x4</span>
+                <span class="text-xs">GRID SHOT</span>
+            </button>
+            <button class="py-4 bg-slate-700 hover:bg-red-500 hover:text-black border border-slate-600 rounded-lg transition-all font-bold group flex flex-col items-center justify-center" onclick="game.start('pop')">
+                <span class="material-symbols-outlined text-3xl mb-1">bubble_chart</span>
+                <span class="text-xs">POP CORN</span>
+            </button>
+            <button class="py-4 bg-slate-700 hover:bg-orange-500 hover:text-black border border-slate-600 rounded-lg transition-all font-bold group flex flex-col items-center justify-center" onclick="game.start('tracking')">
+                <span class="material-symbols-outlined text-3xl mb-1">directions_run</span>
+                <span class="text-xs">STRAFE TRACK</span>
+            </button>
+        </div>
+        
+        <div class="border-t border-slate-700 pt-6 flex flex-col md:flex-row gap-6">
+            <div class="flex-1 flex flex-col gap-4">
+                <div>
+                    <div class="flex justify-between mb-1"><label class="text-cyan-400 text-sm font-bold">SENSITIVITY</label><span class="text-white text-sm font-mono" id="sens-val">1.0</span></div>
+                    <input class="w-full" id="sensitivity" max="3.0" min="0.1" step="0.1" type="range" value="1.0"/>
+                </div>
+                <div>
+                    <div class="flex justify-between mb-1"><label class="text-orange-400 text-sm font-bold">BOT SPEED (STRAFE)</label><span class="text-white text-sm font-mono" id="botspeed-val">1.0x</span></div>
+                    <input class="w-full" id="botspeed" max="2.0" min="0.5" step="0.1" type="range" value="1.0"/>
+                    <div class="text-[10px] text-gray-500 pt-1">Controls horizontal speed in Strafe Track mode.</div>
+                </div>
+            </div>
+            
+            <div class="flex-[1.5] md:border-l border-slate-700 md:pl-6 flex flex-col gap-3">
+                <div class="text-xs text-cyan-400 font-bold mb-1">BACKGROUND MUSIC (PERSISTENT)</div>
+                
+                <div class="flex gap-2 relative">
+                    <input type="text" id="yt-input" placeholder="Paste YouTube Video or Playlist URL..." class="bg-slate-900 border border-slate-600 text-white text-xs p-2 rounded w-full focus:outline-none focus:border-cyan-500 pr-16">
+                    <button onclick="game.loadYouTube()" class="absolute right-0 top-0 bottom-0 bg-red-600 hover:bg-red-500 text-white px-3 rounded-r text-xs font-bold transition flex items-center">PLAY</button>
+                </div>
+
+                <label class="bg-slate-900 hover:bg-slate-600 text-white text-xs py-2 px-4 rounded cursor-pointer border border-slate-600 text-center transition flex items-center justify-center gap-2">
+                    <span class="material-symbols-outlined text-sm">music_note</span>
+                    <span>Load MP3 File</span>
+                    <input type="file" class="hidden" accept="audio/*" onchange="game.loadMusic(this)">
+                </label>
+                
+                <div class="flex items-center gap-2 mt-1 bg-slate-900/50 p-2 rounded">
+                    <span class="text-gray-400 text-xs">VOL</span>
+                    <input type="range" min="0" max="100" value="30" class="w-24 accent-cyan-500" oninput="game.audio.setVolume(this.value)">
+                    <div id="music-status" class="text-[10px] text-gray-500 ml-auto truncate max-w-[150px] text-right">No music loaded</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="hidden absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/95 backdrop-blur-xl" id="results-layer">
+    <h2 class="font-ops text-5xl text-white mb-6">SESSION COMPLETE</h2>
+    <div class="grid grid-cols-2 gap-12 text-center mb-10">
+        <div><div class="text-gray-500 text-sm uppercase">Score</div><div class="text-5xl font-bold text-cyan-400 font-ops" id="final-score">0</div></div>
+        <div><div class="text-gray-500 text-sm uppercase" id="acc-label">Accuracy</div><div class="text-5xl font-bold text-yellow-400 font-ops" id="final-acc">0%</div></div>
+    </div>
+    <div class="text-gray-500 text-xs mb-8 animate-pulse">Music continues in background...</div>
+    <button class="px-8 py-3 bg-white text-black font-bold rounded hover:bg-cyan-400 transition" onclick="game.showMenu()">RETURN TO MENU</button>
+</div>
+
+<script>
+    // --- YouTube API Setup ---
+    var tag = document.createElement('script');
+    tag.src = "https://www.youtube.com/iframe_api";
+    var firstScriptTag = document.getElementsByTagName('script')[0];
+    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+
+    var ytPlayer;
+    var ytReady = false;
+
+    function onYouTubeIframeAPIReady() {
+        ytPlayer = new YT.Player('player', {
+            height: '100%',
+            width: '100%',
+            playerVars: { 'playsinline': 1, 'controls': 0, 'disablekb': 1, 'iv_load_policy': 3, 'rel': 0 },
+            events: {
+                'onReady': onPlayerReady,
+                'onStateChange': onPlayerStateChange,
+                'onError': onPlayerError
+            }
+        });
+    }
+    function onPlayerReady(event) { ytReady = true; if(game && game.audio) game.audio.updateStatus("YT Ready", "text-gray-400"); }
+    function onPlayerError(event) { if(game && game.audio) game.audio.updateStatus("YT Error: " + event.data, "text-red-500"); }
+    function onPlayerStateChange(event) {
+        if (event.data === YT.PlayerState.ENDED) {
+            if(game && game.audio && game.audio.sourceType === 'youtube') {
+                 // If not a playlist, force replay to loop
+                 if(!ytPlayer.getPlaylist()) { ytPlayer.playVideo(); }
+            }
+        }
+    }
+
+    // --- Audio System ---
+    class AudioSys {
+        constructor() { 
+            this.ready = false; 
+            this.bgm = new Audio(); this.bgm.loop = true; this.bgm.volume = 0.3; 
+            this.sourceType = 'none'; 
+            this.currentVol = 30;
+        }
+        async init() { 
+            if(this.ready) return; await Tone.start(); 
+            // AK sound approximation (deeper, punchier)
+            this.gun = new Tone.MembraneSynth({ pitchDecay: 0.01, octaves: 2, oscillator: { type: "sawtooth" }, envelope: { attack: 0.001, decay: 0.2, sustain: 0 } }).toDestination(); this.gun.volume.value = -8; 
+            this.hit = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "triangle" }, envelope: { attack: 0.001, decay: 0.1, sustain: 0, release: 0.1 } }).toDestination(); this.hit.volume.value = -10; 
+            this.ready = true; 
+        }
+        setVolume(val) {
+            this.currentVol = val; const vol = val / 100; this.bgm.volume = vol;
+            if (ytReady && ytPlayer && typeof ytPlayer.setVolume === 'function') ytPlayer.setVolume(val);
+        }
+        stopAll() { this.bgm.pause(); if (ytReady && ytPlayer && typeof ytPlayer.stopVideo === 'function') ytPlayer.stopVideo(); }
+        playMp3(url, name) {
+            this.stopAll(); this.sourceType = 'mp3'; this.bgm.src = url; this.bgm.play().catch(e=>console.log("Play failed", e));
+            this.updateStatus("MP3: " + name, "text-green-400");
+        }
+        playYouTube(id, isList) {
+            if (!ytReady) { this.updateStatus("API loading... try again", "text-yellow-400"); return; }
+            this.stopAll(); this.sourceType = 'youtube';
+            if (isList) { ytPlayer.loadPlaylist({list: id, listType: 'playlist'}); ytPlayer.setLoop(true); } else { ytPlayer.loadVideoById(id); }
+            ytPlayer.setVolume(this.currentVol);
+            this.updateStatus("YouTube Playing", "text-red-400");
+        }
+        updateStatus(text, colorClass) { const el = document.getElementById('music-status'); el.innerText = text; el.className = `text-[10px] ml-auto truncate max-w-[150px] text-right ${colorClass}`; }
+        shoot() { if(this.ready) this.gun.triggerAttackRelease("A1", "32n"); } // Deeper shot sound
+        targetHit() { if(!this.ready) return; const notes = ["C6", "E6", "G6"]; this.hit.triggerAttackRelease(notes[Math.floor(Math.random()*notes.length)], "32n"); }
+        playTrackTick() { if(this.ready && Math.random() > 0.8) this.hit.triggerAttackRelease("A6", "64n", Tone.now(), 0.1); } 
+    }
+    
+    // --- Game Logic ---
+    class Game {
+        constructor() {
+            this.container = document.getElementById('canvas-container'); 
+            this.audio = new AudioSys();
+            this.isPlaying = false; this.score = 0; this.shots = 0; this.hits = 0; this.timeLeft = 60; 
+            this.targets = []; this.particles = []; this.mode = 'grid';
+            this.sensitivity = 1.0; this.strafeSpeedMult = 1.0; 
+            this.pitch = 0; this.yaw = 0; this.strafeBot = null; 
+            this.initThree(); this.initGun(); this.setupInputs(); this.animate();
+        }
+        
+        loadMusic(input) { if (input.files && input.files[0]) { const url = URL.createObjectURL(input.files[0]); this.audio.playMp3(url, input.files[0].name); }}
+
+        loadYouTube() {
+            const input = document.getElementById('yt-input').value; if (!input) return;
+            const listMatch = input.match(/[?&]list=([^#\&\?]+)/);
+            if (listMatch) { this.audio.playYouTube(listMatch[1], true); return; }
+            // Improved regex for various YT link formats
+            const vidMatch = input.match(/(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/(?:[^\/\n\s]+\/\S+\/|(?:v|e(?:mbed)?)\/|\S*?[?&]v=)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+            if (vidMatch) { this.audio.playYouTube(vidMatch[1], false); } else { this.audio.updateStatus("Invalid URL", "text-red-500"); }
+        }
+
+        initThree() {
+            this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x050510); this.scene.fog = new THREE.FogExp2(0x050510, 0.02);
+            this.camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 100); this.camera.rotation.order = 'YXZ'; 
+            this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" }); 
+            this.renderer.setSize(window.innerWidth, window.innerHeight); this.renderer.shadowMap.enabled = true; 
+            this.container.appendChild(this.renderer.domElement);
+            const ambientLight = new THREE.AmbientLight(0x404040, 2); this.scene.add(ambientLight);
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8); dirLight.position.set(5, 10, 7); this.scene.add(dirLight);
+            const gridHelper = new THREE.GridHelper(100, 100, 0x22d3ee, 0x112233); gridHelper.position.y = -2; this.scene.add(gridHelper);
+            this.floorPlane = new THREE.Mesh(new THREE.PlaneGeometry(100,100), new THREE.MeshBasicMaterial({visible:false}));
+            this.floorPlane.rotation.x = -Math.PI/2; this.floorPlane.position.y = 0; this.scene.add(this.floorPlane);
+        }
+
+        // --- NEW: Voxel-style AK47 Model ---
+        initGun() {
+            if(this.gunGroup) this.camera.remove(this.gunGroup);
+            this.gunGroup = new THREE.Group();
+
+            // Materials
+            const matMetalDark = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.7, metalness: 0.8 });
+            const matWood = new THREE.MeshStandardMaterial({ color: 0x8B4513, roughness: 0.8 }); // Brown wood color
+            const matWoodDark = new THREE.MeshStandardMaterial({ color: 0x654321, roughness: 0.9 });
+
+            // 1. Receiver (Body)
+            const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.25, 0.8), matMetalDark);
+            receiver.position.set(0, 0, -0.4);
+            this.gunGroup.add(receiver);
+
+            // 2. Stock (Back)
+            const stock = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.3, 0.6), matWood);
+            stock.position.set(0, -0.05, 0.3);
+            stock.rotation.x = -0.2;
+            this.gunGroup.add(stock);
+
+            // 3. Pistol Grip
+            const grip = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.4, 0.2), matWoodDark);
+            grip.position.set(0, -0.35, -0.1);
+            grip.rotation.x = 0.3;
+            this.gunGroup.add(grip);
+
+            // 4. Magazine (Banana shape approximation)
+            const mag = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.6, 0.3), matMetalDark);
+            mag.position.set(0, -0.4, -0.6);
+            mag.rotation.x = 0.5;
+            this.gunGroup.add(mag);
+
+            // 5. Barrel & Handguard
+            const barrelBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.2, 16), matWood);
+            barrelBase.rotation.x = Math.PI / 2;
+            barrelBase.position.set(0, 0, -1.4);
+            this.gunGroup.add(barrelBase);
+
+            const barrelTip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.6, 16), matMetalDark);
+            barrelTip.rotation.x = Math.PI / 2;
+            barrelTip.position.set(0, 0, -2.3);
+            this.gunGroup.add(barrelTip);
+
+            // 6. Gas Tube (Top cylinder)
+            const gasTube = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.0, 16), matMetalDark);
+            gasTube.rotation.x = Math.PI / 2;
+            gasTube.position.set(0, 0.15, -1.3);
+            this.gunGroup.add(gasTube);
+
+            // 7. Sights
+            const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.2), matMetalDark);
+            rearSight.position.set(0, 0.18, -0.1);
+            this.gunGroup.add(rearSight);
+            const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.15, 0.05), matMetalDark);
+            frontSight.position.set(0, 0.15, -2.5);
+            this.gunGroup.add(frontSight);
+
+            // Muzzle Flash Light
+            this.muzzleLight = new THREE.PointLight(0xffaa00, 0, 5); 
+            this.muzzleLight.position.set(0, 0.1, -2.6); 
+            this.gunGroup.add(this.muzzleLight);
+
+            // Positioning Gun to Camera
+            this.gunGroup.position.set(0.4, -0.5, -0.5); 
+            this.gunGroup.scale.set(1.5, 1.5, 1.5); // Make it a bit bigger
+            this.camera.add(this.gunGroup); 
+            this.gunBasePos = this.gunGroup.position.clone();
+        }
+
+        setupInputs() {
+            window.addEventListener('resize', () => { this.camera.aspect = window.innerWidth / window.innerHeight; this.camera.updateProjectionMatrix(); this.renderer.setSize(window.innerWidth, window.innerHeight); });
+            document.getElementById('sensitivity').addEventListener('input', (e) => { this.sensitivity = parseFloat(e.target.value); document.getElementById('sens-val').innerText = this.sensitivity.toFixed(1); });
+            // NEW: Bot Speed Input
+            document.getElementById('botspeed').addEventListener('input', (e) => { this.strafeSpeedMult = parseFloat(e.target.value); document.getElementById('botspeed-val').innerText = this.strafeSpeedMult.toFixed(1) + "x"; });
+            
+            document.addEventListener('mousemove', (e) => {
+                if (!this.isPlaying) return;
+                if (document.pointerLockElement === document.body) {
+                    const rotateSpeed = 0.0015 * this.sensitivity; 
+                    this.yaw -= e.movementX * rotateSpeed;
+                    this.pitch -= e.movementY * rotateSpeed;
+                    this.pitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, this.pitch));
+                    this.camera.rotation.y = this.yaw; this.camera.rotation.x = this.pitch;
+                    this.gunGroup.rotation.y = THREE.MathUtils.lerp(this.gunGroup.rotation.y, -e.movementX * 0.0002, 0.2);
+                    this.gunGroup.rotation.x = THREE.MathUtils.lerp(this.gunGroup.rotation.x, -e.movementY * 0.0002, 0.2);
+                }
+            });
+            document.addEventListener('mousedown', () => { 
+                if (!this.isPlaying) return; 
+                if (document.pointerLockElement !== document.body) { document.body.requestPointerLock(); return; } 
+                if (this.mode !== 'tracking') this.fire(); 
+            });
+        }
+
+        fire() {
+            this.shots++; this.audio.shoot();
+            // AK recoil animation (kick back and slightly up)
+            this.gunGroup.position.z += 0.2; 
+            this.gunGroup.rotation.x += 0.1;
+            this.muzzleLight.intensity = 3; setTimeout(() => { this.muzzleLight.intensity = 0; }, 50);
+            const raycaster = new THREE.Raycaster(); raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+            const intersects = raycaster.intersectObjects(this.targets);
+            if (intersects.length > 0) { const hitObject = intersects[0].object; this.destroyTarget(hitObject); } 
+            this.updateHUD();
+        }
+
+        spawnTarget() {
+            const size = this.mode === 'grid' ? 1 : 0.6;
+            const geometry = new THREE.SphereGeometry(size, 32, 32);
+            const material = new THREE.MeshPhongMaterial({ color: this.mode === 'grid' ? 0x22d3ee : 0xff0055, emissive: 0x111111, shininess: 100 });
+            const target = new THREE.Mesh(geometry, material);
+            if (this.mode === 'grid') { 
+                target.position.z = -15; target.position.x = (Math.random() - 0.5) * 20; target.position.y = Math.max(size + 0.5, (Math.random() * 8) + 2); 
+            } else { 
+                const angle = (Math.random() - 0.5) * Math.PI; const dist = 10 + Math.random() * 10; 
+                target.position.x = Math.sin(angle) * dist; target.position.z = -Math.cos(angle) * dist; 
+                target.position.y = Math.max(size + 0.5, Math.random() * 8 + 1); 
+                target.userData.velocity = new THREE.Vector3((Math.random()-0.5) * 0.1, (Math.random()-0.5) * 0.1, 0); 
+            }
+            target.scale.set(0,0,0); target.userData.scaleSpeed = 0.2; target.userData.active = true;
+            this.scene.add(target); this.targets.push(target);
+        }
+
+        spawnStrafeBot() {
+            const height = 3; const radius = 0.6;
+            const geometry = new THREE.CylinderGeometry(radius, radius, height, 32);
+            const material = new THREE.MeshPhongMaterial({ color: 0x3b82f6, emissive: 0x000000 });
+            this.strafeBot = new THREE.Mesh(geometry, material);
+            this.strafeBot.position.set(0, height/2, -15);
+            // Base speed is 0.15, will be multiplied by strafeSpeedMult
+            this.strafeBot.userData = { vel: new THREE.Vector3(0.15, 0, 0), changeDirTimer: 0, jumpTimer: 60 };
+            this.scene.add(this.strafeBot);
+            this.targets.push(this.strafeBot);
+        }
+
+        destroyTarget(target) {
+            if (!target.userData.active) return; target.userData.active = false;
+            this.score += 100; this.hits++; this.audio.targetHit();
+            const hm = document.getElementById('hitmarker'); hm.classList.add('active'); setTimeout(() => hm.classList.remove('active'), 100);
+            this.spawnParticles(target.position, target.material.color);
+            this.scene.remove(target); this.targets = this.targets.filter(t => t !== target);
+            if (this.isPlaying) this.spawnTarget(); this.updateHUD();
+        }
+
+        spawnParticles(pos, color) {
+            for(let i=0; i<8; i++) {
+                const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2); const mat = new THREE.MeshBasicMaterial({ color: color }); const p = new THREE.Mesh(geo, mat);
+                p.position.copy(pos); p.userData.vel = new THREE.Vector3((Math.random()-0.5)*0.5, (Math.random()-0.5)*0.5, (Math.random()-0.5)*0.5); p.userData.life = 1.0;
+                this.scene.add(p); this.particles.push(p);
+            }
+        }
+
+        start(mode) {
+            this.mode = mode; this.audio.init(); 
+            this.score = 0; this.shots = 0; this.hits = 0; this.timeLeft = 60;
+            this.targets.forEach(t => this.scene.remove(t)); this.targets = [];
+            if(this.strafeBot) { this.scene.remove(this.strafeBot); this.strafeBot = null; }
+            this.particles.forEach(p => this.scene.remove(p)); this.particles = [];
+            this.yaw = 0; this.pitch = 0; this.camera.rotation.set(0,0,0);
+            document.getElementById('menu-layer').classList.add('opacity-0', 'pointer-events-none'); 
+            document.getElementById('results-layer').classList.add('hidden'); 
+            document.getElementById('ui-layer').classList.remove('opacity-0');
+            document.getElementById('track-ui').style.display = (mode === 'tracking') ? 'block' : 'none';
+            document.getElementById('mode-label').innerText = (mode === 'tracking') ? 'Tracking' : 'Targets';
+            this.isPlaying = true; this.updateHUD(); document.body.requestPointerLock();
+            if (mode === 'tracking') { this.spawnStrafeBot(); } else { const count = mode === 'grid' ? 3 : 5; for(let i=0; i<count; i++) this.spawnTarget(); }
+            if (this.gameInterval) clearInterval(this.gameInterval); 
+            this.gameInterval = setInterval(() => { this.timeLeft--; this.updateHUD(); if(this.timeLeft <= 0) this.endGame(); }, 1000);
+        }
+
+        endGame() {
+            this.isPlaying = false; document.exitPointerLock(); clearInterval(this.gameInterval);
+            let finalStat = 0;
+            if (this.mode === 'tracking') { document.getElementById('acc-label').innerText = "Avg Score/Sec"; finalStat = (this.score / 60).toFixed(0); } 
+            else { document.getElementById('acc-label').innerText = "Accuracy"; finalStat = (this.shots > 0 ? Math.round((this.hits/this.shots)*100) : 0) + "%"; }
+            document.getElementById('final-score').innerText = this.score; document.getElementById('final-acc').innerText = finalStat; 
+            document.getElementById('results-layer').classList.remove('hidden');
+        }
+        
+        showMenu() { document.getElementById('results-layer').classList.add('hidden'); document.getElementById('menu-layer').classList.remove('opacity-0', 'pointer-events-none'); }
+        updateHUD() { document.getElementById('score').innerText = this.score; document.getElementById('timer').innerText = this.timeLeft; document.getElementById('target-count').innerText = this.mode === 'tracking' ? 'ACTIVE' : this.targets.length; }
+        
+        animate() {
+            requestAnimationFrame(() => this.animate());
+            // Gun Animation (Recoil recovery)
+            this.gunGroup.position.lerp(this.gunBasePos, 0.1); 
+            this.gunGroup.rotation.x = THREE.MathUtils.lerp(this.gunGroup.rotation.x, 0, 0.1); 
+            this.gunGroup.rotation.y = THREE.MathUtils.lerp(this.gunGroup.rotation.y, 0, 0.1);
+            
+            if (this.mode === 'tracking' && this.strafeBot && this.isPlaying) {
+                const raycaster = new THREE.Raycaster(); raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+                const intersects = raycaster.intersectObject(this.strafeBot);
+                if (intersects.length > 0) {
+                    this.score++; this.strafeBot.material.color.setHex(0xfbbf24); this.strafeBot.material.emissive.setHex(0x552200);
+                    document.getElementById('track-fill').style.width = "100%"; if (this.score % 10 === 0) this.audio.playTrackTick(); 
+                } else {
+                    this.strafeBot.material.color.setHex(0x3b82f6); this.strafeBot.material.emissive.setHex(0x000000); document.getElementById('track-fill').style.width = "0%";
+                }
+                this.updateHUD();
+
+                // --- NEW Bot Movement Logic (Speed & Jump) ---
+                const bot = this.strafeBot;
+                bot.userData.changeDirTimer--;
+                bot.userData.jumpTimer--;
+
+                // Apply horizontal speed multiplier
+                bot.position.x += bot.userData.vel.x * this.strafeSpeedMult;
+                
+                // Change direction at bounds or randomly
+                if (Math.abs(bot.position.x) > 12 || bot.userData.changeDirTimer <= 0) {
+                    bot.userData.vel.x *= -1; 
+                    bot.userData.changeDirTimer = Math.random() * 120 + 30; 
+                }
+
+                // Gravity
+                bot.userData.vel.y -= 0.015; 
+                bot.position.y += bot.userData.vel.y;
+
+                // Floor collision (Height=3, center at 1.5, so y=1.5 is floor)
+                if (bot.position.y <= 1.5) {
+                    bot.position.y = 1.5;
+                    bot.userData.vel.y = 0;
+                    // Jump logic: randomly jump if timer allows
+                    if (bot.userData.jumpTimer <= 0 && Math.random() > 0.6) {
+                         bot.userData.vel.y = 0.4; // Jump power
+                         bot.userData.jumpTimer = Math.random() * 120 + 60; // Reset timer
+                    }
+                }
+            } else {
+                // Sphere Animation
+                this.targets.forEach(t => { 
+                    if(t.scale.x < 1) { t.scale.addScalar(t.userData.scaleSpeed); } 
+                    t.position.y += Math.sin(Date.now() * 0.003 + t.id) * 0.005; 
+                    if(t.userData.velocity) { 
+                        t.position.add(t.userData.velocity); 
+                        if(Math.abs(t.position.x) > 15) t.userData.velocity.x *= -1; 
+                        if(t.position.y < 1 || t.position.y > 10) t.userData.velocity.y *= -1; 
+                    } 
+                });
+            }
+
+            for (let i = this.particles.length - 1; i >= 0; i--) { const p = this.particles[i]; p.position.add(p.userData.vel); p.rotation.x += 0.1; p.userData.life -= 0.05; p.scale.setScalar(p.userData.life * 0.2); if (p.userData.life <= 0) { this.scene.remove(p); this.particles.splice(i, 1); } }
+            this.renderer.render(this.scene, this.camera);
+        }
+    }
+    const game = new Game();
+</script>
+</body>
+</html>
+```
